@@ -10,7 +10,7 @@ st.set_page_config(
 )
 
 # Sidebar Navigation
-page = st.sidebar.radio("Go to", ["TGA Balance", "BTC Correlation Analysis", "Net Liquidity Analysis"])
+page = st.sidebar.radio("Go to", ["TGA Balance", "BTC Correlation Analysis", "Net Liquidity Analysis", "Liquidity & Risk Index"])
 
 # Load data
 DATA_FILE = "tga_data.csv"
@@ -232,7 +232,12 @@ elif page == "BTC Correlation Analysis":
         else:
             st.altair_chart(line_price_15m.properties(height=400).interactive(), use_container_width=True)
 
+
+    else:
+        st.altair_chart(line_price_15m.properties(height=400).interactive(), use_container_width=True)
+
 elif page == "Net Liquidity Analysis":
+    # ... (Existing Net Liquidity Code) ...
     st.title("💧 ネット流動性分析")
     st.markdown("""
     **Net Liquidity = FRB総資産 (WALCL) - TGA残高 - リバースレポ (RRP)**
@@ -295,7 +300,6 @@ elif page == "Net Liquidity Analysis":
         col2.metric("流動性戦略 収益率", f"{total_strat_ret:.2%}")
 
         # Cumulative Return Chart
-        # Rebase to 1 at start of selected period
         filtered_df['rebased_btc'] = filtered_df['cum_btc_return'] / filtered_df['cum_btc_return'].iloc[0]
         filtered_df['rebased_strat'] = filtered_df['cum_strategy_return'] / filtered_df['cum_strategy_return'].iloc[0]
         
@@ -315,4 +319,122 @@ elif page == "Net Liquidity Analysis":
         st.altair_chart(perf_chart, use_container_width=True)
         
         st.info("グレー: BTCガチホ, 紫: 流動性戦略\n※単純なバックテストであり、手数料やスリッページは考慮していません。")
-```
+
+elif page == "Liquidity & Risk Index":
+    st.title("🛡️ 流動性・リスク環境インデックス")
+    st.markdown("""
+    **自動売買システム向け「攻め／守り」判断指標**
+    
+    マクロ流動性、クリプトドル供給、内部リスクの3カテゴリ（計10指標）を統合し、
+    本日の推奨最大ネットエクスポージャ（Max Net Long）を算出します。
+    """)
+    
+    # Load Risk Index Data
+    try:
+        risk_df = pd.read_csv("risk_index.csv")
+        risk_df['record_date'] = pd.to_datetime(risk_df['record_date'])
+    except FileNotFoundError:
+        st.warning("リスクインデックスデータ (risk_index.csv) が見つかりません。calculate_index.py を実行してください。")
+        risk_df = pd.DataFrame()
+        
+    if not risk_df.empty:
+        # Latest Data
+        latest = risk_df.iloc[-1]
+        latest_date = latest['record_date'].strftime('%Y-%m-%d')
+        
+        # 1. Gauge / Summary
+        st.subheader(f"本日の環境スコア ({latest_date})")
+        
+        col1, col2, col3, col4 = st.columns(4)
+        
+        with col1:
+            st.metric("総合スコア (Total Score)", f"{latest['Total_Score']:.2f}")
+        with col2:
+            st.metric("推奨最大ロング (Max Long)", f"{latest['Max_Net_Long']:.0%}")
+        with col3:
+            st.metric("マクロ流動性スコア", f"{latest['Macro_Liq_Score']:.2f}")
+        with col4:
+            st.metric("クリプト内部リスク", f"{latest['Crypto_Risk_Score']:.2f}")
+            
+        # Advice
+        score = latest['Total_Score']
+        if score > 0.5:
+            st.success("🚀 **攻め (Aggressive)**: 流動性が豊富でリスクオン環境です。ポジションサイズを最大化できます。")
+        elif score > 0:
+            st.info("⚖️ **中立 (Neutral)**: 環境は安定的です。標準的なリスク管理を推奨します。")
+        elif score > -0.5:
+            st.warning("🛡️ **守り (Defensive)**: 逆風が吹いています。ポジションサイズを落とし、損切りをタイトに。")
+        else:
+            st.error("🛑 **撤退推奨 (Maximum Defense)**: 非常に危険な環境です。ノーポジまたは最小限のエクスポージャを推奨。")
+
+        # 2. Time Series Chart
+        st.subheader("スコアの推移")
+        
+        # Date filter
+        min_date = risk_df['record_date'].min().date()
+        max_date = risk_df['record_date'].max().date()
+        default_start = max(min_date, max_date - pd.Timedelta(days=180))
+
+        start_date, end_date = st.slider(
+            "期間を選択",
+            min_value=min_date,
+            max_value=max_date,
+            value=(default_start, max_date),
+            format="YYYY-MM-DD",
+            key="risk_slider"
+        )
+        
+        filtered_risk = risk_df[(risk_df['record_date'].dt.date >= start_date) & (risk_df['record_date'].dt.date <= end_date)]
+        
+        base_score = alt.Chart(filtered_risk).encode(x=alt.X('record_date', title='日付'))
+        
+        line_total = base_score.mark_line(color='black', strokeWidth=3).encode(
+            y=alt.Y('Total_Score', title='スコア'),
+            tooltip=['record_date', alt.Tooltip('Total_Score', format='.2f')]
+        )
+        
+        line_macro = base_score.mark_line(color='blue', strokeDash=[5,5], opacity=0.5).encode(
+            y='Macro_Liq_Score',
+            tooltip=['record_date', alt.Tooltip('Macro_Liq_Score', title='Macro', format='.2f')]
+        )
+        
+        line_crypto = base_score.mark_line(color='green', strokeDash=[5,5], opacity=0.5).encode(
+            y='Crypto_Dollar_Score',
+            tooltip=['record_date', alt.Tooltip('Crypto_Dollar_Score', title='Dollar', format='.2f')]
+        )
+        
+        line_risk = base_score.mark_line(color='red', strokeDash=[5,5], opacity=0.5).encode(
+            y='Crypto_Risk_Score',
+            tooltip=['record_date', alt.Tooltip('Crypto_Risk_Score', title='Risk', format='.2f')]
+        )
+        
+        chart_score = alt.layer(line_macro, line_crypto, line_risk, line_total).properties(height=400).interactive()
+        st.altair_chart(chart_score, use_container_width=True)
+        
+        st.caption("黒: 総合スコア, 青: マクロ, 緑: ドル供給, 赤: 内部リスク")
+        
+        # 3. Feature Heatmap (Table)
+        st.subheader("詳細指標 (Features)")
+        
+        features = ['F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10']
+        feature_names = {
+            'F1': 'Fed Net Liq Δ7d',
+            'F2': 'DXY (Inv)',
+            'F3': 'VIX (Inv)',
+            'F4': 'Stable Supply Δ7d',
+            'F5': 'Stables on Ex (Proxy)',
+            'F6': 'Borrow Util (Aave)',
+            'F7': 'OI/MCap (Proxy)',
+            'F8': 'Funding Cum 7d',
+            'F9': 'ETF Flow (Vol)',
+            'F10': 'Liq Imbalance'
+        }
+        
+        # Show latest values
+        latest_features = latest[features].to_frame().T
+        latest_features.columns = [feature_names.get(c, c) for c in latest_features.columns]
+        st.dataframe(latest_features.style.background_gradient(cmap='RdYlGn', axis=1))
+        
+        with st.expander("全データの確認"):
+            st.dataframe(filtered_risk.sort_values('record_date', ascending=False))
+

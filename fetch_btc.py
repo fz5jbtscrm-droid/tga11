@@ -76,5 +76,49 @@ def fetch_btc_data():
     print("Skipping Open Interest fetch due to API limitations for historical data.")
     # OI fetching logic removed to avoid errors.
 
+    # Fetch Funding Rate
+    print(f"Fetching Funding Rate for {SYMBOL}...")
+    all_funding = []
+    since = exchange.parse8601(SINCE_STR)
+    
+    while True:
+        try:
+            # Binance funding rate history
+            funding_data = exchange.fetch_funding_rate_history(SYMBOL, since=since, limit=1000)
+            
+            if not funding_data:
+                break
+            
+            all_funding.extend(funding_data)
+            
+            last_timestamp = funding_data[-1]['timestamp']
+            since = last_timestamp + 1
+            
+            last_date = datetime.fromtimestamp(last_timestamp / 1000)
+            print(f"Fetched Funding up to {last_date} (Total: {len(all_funding)})")
+            
+            if last_timestamp >= exchange.milliseconds() - 8 * 60 * 60 * 1000: # 8 hours buffer
+                break
+                
+            time.sleep(0.5)
+            
+        except Exception as e:
+            print(f"Error fetching Funding Rate: {e}")
+            if "not supported" in str(e).lower():
+                break
+            time.sleep(5)
+            continue
+
+    if all_funding:
+        # Funding data structure: {'symbol': 'BTC/USDT', 'timestamp': 123..., 'fundingRate': 0.0001, ...}
+        funding_df = pd.DataFrame(all_funding)
+        if 'fundingRate' in funding_df.columns and 'timestamp' in funding_df.columns:
+            funding_df = funding_df[['timestamp', 'fundingRate']]
+            funding_df['timestamp'] = pd.to_datetime(funding_df['timestamp'], unit='ms')
+            funding_df.to_csv("btc_funding_data.csv", index=False)
+            print(f"Saved {len(funding_df)} Funding records to btc_funding_data.csv")
+    else:
+        print("No Funding Rate data fetched.")
+
 if __name__ == "__main__":
     fetch_btc_data()

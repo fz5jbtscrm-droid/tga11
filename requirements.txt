@@ -7,3 +7,4 @@ streamlit
 ccxt
 altair
 pandas_datareader
+yfinance
