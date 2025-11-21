@@ -1,3 +1,8 @@
 requests
 pandas
 streamlit
+requests
+pandas
+streamlit
+ccxt
+altair
