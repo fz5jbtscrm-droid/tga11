@@ -10,11 +10,12 @@ st.set_page_config(
 )
 
 # Sidebar Navigation
-page = st.sidebar.radio("Go to", ["TGA Balance", "BTC Correlation Analysis"])
+page = st.sidebar.radio("Go to", ["TGA Balance", "BTC Correlation Analysis", "Net Liquidity Analysis"])
 
 # Load data
 DATA_FILE = "tga_data.csv"
 BTC_FILE = "btc_data.csv"
+FRED_FILE = "fred_data.csv"
 
 @st.cache_data
 def load_data():
@@ -227,7 +228,91 @@ elif page == "BTC Correlation Analysis":
             
             st.altair_chart(line_price_15m.properties(height=300).interactive(), use_container_width=True)
             st.altair_chart(line_oi.properties(height=200).interactive(), use_container_width=True)
+    
         else:
             st.altair_chart(line_price_15m.properties(height=400).interactive(), use_container_width=True)
 
+elif page == "Net Liquidity Analysis":
+    st.title("💧 ネット流動性分析")
+    st.markdown("""
+    **Net Liquidity = FRB総資産 (WALCL) - TGA残高 - リバースレポ (RRP)**
+    
+    市場に出回っている「動きやすい資金」の量を推定する指標です。
+    一般的に、ネット流動性が増えるとリスク資産（株やクリプト）に資金が流入しやすいと言われています。
+    """)
 
+    # Import analysis function
+    from analyze_liquidity import analyze_liquidity
+    
+    df = analyze_liquidity()
+    
+    if df is None or df.empty:
+        st.warning("データが不足しています。fetch_fred.py を実行してください。")
+    else:
+        # Date filter
+        min_date = df['record_date'].min().date()
+        max_date = df['record_date'].max().date()
+        default_start = max(min_date, max_date - pd.Timedelta(days=365))
+
+        start_date, end_date = st.slider(
+            "期間を選択",
+            min_value=min_date,
+            max_value=max_date,
+            value=(default_start, max_date),
+            format="YYYY-MM-DD"
+        )
+        
+        filtered_df = df[(df['record_date'].dt.date >= start_date) & (df['record_date'].dt.date <= end_date)]
+
+        # Net Liquidity vs BTC Chart
+        st.subheader("ネット流動性とBTC価格の推移")
+        
+        base = alt.Chart(filtered_df).encode(x=alt.X('record_date', title='日付'))
+
+        line_liq = base.mark_line(color='teal').encode(
+            y=alt.Y('Net_Liquidity', title='ネット流動性 (百万ドル)', axis=alt.Axis(titleColor='teal'), scale=alt.Scale(zero=False)),
+            tooltip=['record_date', alt.Tooltip('Net_Liquidity', title='流動性', format=',.0f')]
+        )
+
+        line_btc = base.mark_line(color='orange').encode(
+            y=alt.Y('btc_price', title='BTC価格 (USD)', axis=alt.Axis(titleColor='orange'), scale=alt.Scale(zero=False)),
+            tooltip=['record_date', 'btc_price']
+        )
+
+        c = alt.layer(line_liq, line_btc).resolve_scale(y='independent').properties(height=500).interactive()
+        st.altair_chart(c, use_container_width=True)
+
+        # Strategy Performance
+        st.subheader("バックテスト結果: 流動性フォロー戦略")
+        st.markdown("ルール: **直近3日間のネット流動性変化の合計がプラス** の時だけBTCをロング（それ以外はノーポジ）")
+        
+        # Metrics
+        total_btc_ret = (filtered_df['cum_btc_return'].iloc[-1] / filtered_df['cum_btc_return'].iloc[0]) - 1
+        total_strat_ret = (filtered_df['cum_strategy_return'].iloc[-1] / filtered_df['cum_strategy_return'].iloc[0]) - 1
+        
+        col1, col2 = st.columns(2)
+        col1.metric("BTC ガチホ収益率", f"{total_btc_ret:.2%}")
+        col2.metric("流動性戦略 収益率", f"{total_strat_ret:.2%}")
+
+        # Cumulative Return Chart
+        # Rebase to 1 at start of selected period
+        filtered_df['rebased_btc'] = filtered_df['cum_btc_return'] / filtered_df['cum_btc_return'].iloc[0]
+        filtered_df['rebased_strat'] = filtered_df['cum_strategy_return'] / filtered_df['cum_strategy_return'].iloc[0]
+        
+        base_perf = alt.Chart(filtered_df).encode(x=alt.X('record_date', title='日付'))
+        
+        line_perf_btc = base_perf.mark_line(color='gray').encode(
+            y=alt.Y('rebased_btc', title='累積リターン'),
+            tooltip=['record_date', alt.Tooltip('rebased_btc', title='BTC Hold', format='.2f')]
+        )
+        
+        line_perf_strat = base_perf.mark_line(color='purple').encode(
+            y='rebased_strat',
+            tooltip=['record_date', alt.Tooltip('rebased_strat', title='Strategy', format='.2f')]
+        )
+        
+        perf_chart = alt.layer(line_perf_btc, line_perf_strat).properties(height=400).interactive()
+        st.altair_chart(perf_chart, use_container_width=True)
+        
+        st.info("グレー: BTCガチホ, 紫: 流動性戦略\n※単純なバックテストであり、手数料やスリッページは考慮していません。")
+```

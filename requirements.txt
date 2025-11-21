@@ -6,3 +6,4 @@ pandas
 streamlit
 ccxt
 altair
+pandas_datareader
