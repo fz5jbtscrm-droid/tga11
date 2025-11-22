@@ -10,7 +10,7 @@ st.set_page_config(
 )
 
 # Sidebar Navigation
-page = st.sidebar.radio("Go to", ["TGA Balance", "BTC Correlation Analysis", "Net Liquidity Analysis", "Liquidity & Risk Index"])
+page = st.sidebar.radio("Go to", ["TGA Balance", "BTC Correlation Analysis", "Net Liquidity Analysis", "Liquidity & Risk Index", "Reversal Strategy Backtest"])
 
 # Load data
 DATA_FILE = "tga_data.csv"
@@ -233,8 +233,6 @@ elif page == "BTC Correlation Analysis":
             st.altair_chart(line_price_15m.properties(height=400).interactive(), use_container_width=True)
 
 
-    else:
-        st.altair_chart(line_price_15m.properties(height=400).interactive(), use_container_width=True)
 
 elif page == "Net Liquidity Analysis":
     # ... (Existing Net Liquidity Code) ...
@@ -437,4 +435,115 @@ elif page == "Liquidity & Risk Index":
         
         with st.expander("全データの確認"):
             st.dataframe(filtered_risk.sort_values('record_date', ascending=False))
+
+elif page == "Reversal Strategy Backtest":
+    st.title("⚡ 短期リバーサル戦略 (5分足)")
+    st.markdown("""
+    **ロジック概要**
+    *   **エントリー**: 5分足リターンが ±2σ (30日) を超えて乖離し、かつボラティリティが極端でない場合（ジャンプ除外）、逆張りでエントリー。
+    *   **エグジット**: 固定リスクリワード (1.5R), ATR損切り, または時間経過 (4時間) で決済。
+    *   **手数料**: Taker 0.0383% (Entry/SL/Time), Maker 0.0128% (TP) を考慮した純損益 (Net PnL)。
+    """)
+    
+    # Load Results
+    try:
+        trades = pd.read_csv("reversal_backtest_results.csv")
+        trades['entry_time'] = pd.to_datetime(trades['entry_time'])
+        trades['exit_time'] = pd.to_datetime(trades['exit_time'])
+    except FileNotFoundError:
+        st.warning("バックテスト結果 (reversal_backtest_results.csv) が見つかりません。backtest_reversal.py を実行してください。")
+        trades = pd.DataFrame()
+        
+    if not trades.empty:
+        # Summary Metrics
+        total_trades = len(trades)
+        win_rate = len(trades[trades['pnl'] > 0]) / total_trades
+        total_return = trades['pnl'].sum()
+        pf = trades[trades['pnl'] > 0]['pnl'].sum() / abs(trades[trades['pnl'] < 0]['pnl'].sum()) if len(trades[trades['pnl'] < 0]) > 0 else float('inf')
+        
+        col1, col2, col3, col4 = st.columns(4)
+        col1.metric("総取引数", total_trades)
+        col2.metric("勝率", f"{win_rate:.2%}")
+        col3.metric("総リターン (Net)", f"{total_return:.2%}")
+        col4.metric("プロフィットファクター", f"{pf:.2f}")
+        
+        # Cumulative Return Chart
+        trades = trades.sort_values('exit_time')
+        trades['cum_pnl'] = trades['pnl'].cumsum()
+        
+        base = alt.Chart(trades).encode(x=alt.X('exit_time', title='決済日時'))
+        line = base.mark_line(color='blue').encode(
+            y=alt.Y('cum_pnl', title='累積リターン (Net)'),
+            tooltip=['exit_time', alt.Tooltip('cum_pnl', format='.2%')]
+        )
+        st.altair_chart(line.properties(height=400).interactive(), use_container_width=True)
+        
+        # --- Refined Strategy Analysis ---
+        st.markdown("---")
+        st.subheader("🚀 改善版戦略 (MFE/MAE Exit + Risk Filter)")
+        st.markdown("""
+        **戦略設定**:
+        *   **フィルター**: Risk Index (Long >= -0.5, Short <= 0.5)
+        *   **初期SL**: -2.0% (MAE p80)
+        *   **TP1**: +1.3% (MFE p50) で 50% 利確
+        *   **TP2**: +2.6% (MFE p75) で 残り全決済
+        *   **Timeout**: 2時間経過時に MFE < +0.5% なら撤退
+        *   **手数料**: Taker 0.0383% / Maker 0.0128%
+        """)
+        
+        try:
+            refined_trades = pd.read_csv("reversal_backtest_refined.csv")
+            refined_trades['entry_time'] = pd.to_datetime(refined_trades['entry_time'])
+            refined_trades['exit_time'] = pd.to_datetime(refined_trades['exit_time'])
+            
+            # Aggregate by Trade (entry_time)
+            # Because one trade can have multiple exits (TP1, TP2, SL...)
+            trade_groups = refined_trades.groupby('entry_time')
+            
+            trade_metrics = []
+            for entry_time, group in trade_groups:
+                total_pnl = group['pnl'].sum()
+                entry_price = group['entry_price'].iloc[0]
+                type_ = group['type'].iloc[0]
+                exit_time = group['exit_time'].max() # Last exit
+                
+                trade_metrics.append({
+                    'entry_time': entry_time,
+                    'exit_time': exit_time,
+                    'type': type_,
+                    'pnl': total_pnl
+                })
+            
+            df_trades = pd.DataFrame(trade_metrics)
+            
+            if not df_trades.empty:
+                # Metrics
+                n_trades = len(df_trades)
+                win_rate = len(df_trades[df_trades['pnl'] > 0]) / n_trades
+                total_return = df_trades['pnl'].sum()
+                pf = df_trades[df_trades['pnl'] > 0]['pnl'].sum() / abs(df_trades[df_trades['pnl'] < 0]['pnl'].sum()) if len(df_trades[df_trades['pnl'] < 0]) > 0 else float('inf')
+                
+                c1, c2, c3, c4 = st.columns(4)
+                c1.metric("取引数", n_trades)
+                c2.metric("勝率", f"{win_rate:.2%}")
+                c3.metric("総リターン (Net)", f"{total_return:.2%}")
+                c4.metric("PF", f"{pf:.2f}")
+                
+                # Chart
+                df_trades = df_trades.sort_values('exit_time')
+                df_trades['cum_pnl'] = df_trades['pnl'].cumsum()
+                
+                chart = alt.Chart(df_trades).mark_line(color='green').encode(
+                    x=alt.X('exit_time', title='決済日時'),
+                    y=alt.Y('cum_pnl', title='累積リターン'),
+                    tooltip=['exit_time', alt.Tooltip('cum_pnl', format='.2%')]
+                ).properties(height=400)
+                st.altair_chart(chart.interactive(), use_container_width=True)
+                
+                # Recent Executions
+                st.subheader("直近の約定履歴 (Executions)")
+                st.dataframe(refined_trades.tail(20).sort_values('exit_time', ascending=False))
+                
+        except FileNotFoundError:
+            st.warning("改善版バックテスト結果 (reversal_backtest_refined.csv) が見つかりません。")
 

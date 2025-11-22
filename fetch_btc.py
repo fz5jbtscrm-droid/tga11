@@ -120,5 +120,39 @@ def fetch_btc_data():
     else:
         print("No Funding Rate data fetched.")
 
+    # Fetch 5m OHLCV
+    print(f"Fetching 5m OHLCV for {SYMBOL}...")
+    all_ohlcv_5m = []
+    since = exchange.parse8601(SINCE_STR)
+    
+    while True:
+        try:
+            ohlcv = exchange.fetch_ohlcv(SYMBOL, timeframe='5m', since=since, limit=1000)
+            if not ohlcv:
+                break
+            
+            all_ohlcv_5m.extend(ohlcv)
+            last_timestamp = ohlcv[-1][0]
+            since = last_timestamp + 1
+            
+            last_date = datetime.fromtimestamp(last_timestamp / 1000)
+            print(f"Fetched 5m up to {last_date} (Total: {len(all_ohlcv_5m)})")
+            
+            if last_timestamp >= exchange.milliseconds() - 5 * 60 * 1000:
+                break
+                
+            time.sleep(0.1) # Rate limit
+            
+        except Exception as e:
+            print(f"Error fetching 5m OHLCV: {e}")
+            time.sleep(5)
+            continue
+            
+    if all_ohlcv_5m:
+        df_5m = pd.DataFrame(all_ohlcv_5m, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+        df_5m['timestamp'] = pd.to_datetime(df_5m['timestamp'], unit='ms')
+        df_5m.to_csv("btc_data_5m.csv", index=False)
+        print(f"Saved {len(df_5m)} records to btc_data_5m.csv")
+
 if __name__ == "__main__":
     fetch_btc_data()
